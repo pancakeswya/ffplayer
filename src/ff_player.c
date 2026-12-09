@@ -451,18 +451,26 @@ static int configure_video_filters(
     if (ret < 0) {
         goto fail;
     }
-    AVFilterContext* filter_out = NULL;
-    ret = avfilter_graph_create_filter(
-        &filter_out,
+    AVFilterContext* filter_out = avfilter_graph_alloc_filter(
+        graph,
         avfilter_get_by_name("buffersink"),
-        "ffplay_buffersink",
-        NULL,
-        NULL,
-        graph
+        "ffplay_buffersink"
     );
+    if (!filter_out) {
+        ret = AVERROR(ENOMEM);
+        goto fail;
+    }
     if (ret < 0 ||
-        (ret = av_opt_set_int_list(filter_out, "pix_fmts", params->extended.video.pix_fmts,  AV_PIX_FMT_NONE, AV_OPT_SEARCH_CHILDREN)) < 0 ||
-        (ret = av_opt_set_int_list(filter_out, "color_spaces", params->extended.video.color_spaces, AVCOL_SPC_UNSPECIFIED, AV_OPT_SEARCH_CHILDREN)) < 0) {
+        (ret = av_opt_set_array(filter_out, "pixel_formats",
+                                AV_OPT_SEARCH_CHILDREN, 0, params->extended.video.pix_fmts_size, AV_OPT_TYPE_PIXEL_FMT,
+                                params->extended.video.pix_fmts)) < 0 ||
+        (ret = av_opt_set_array(filter_out, "colorspaces",
+                                AV_OPT_SEARCH_CHILDREN, 0, params->extended.video.color_spaces_size, AV_OPT_TYPE_INT,
+                                params->extended.video.color_spaces)) < 0) {
+        goto fail;
+    }
+    ret = avfilter_init_dict(filter_out, NULL);
+    if (ret < 0) {
         goto fail;
     }
     AVFilterContext* last_filter = filter_out;
@@ -595,30 +603,33 @@ static int configure_audio_filters(
     }
     const enum AVSampleFormat sample_fmts[] = { AV_SAMPLE_FMT_S16, AV_SAMPLE_FMT_NONE };
 
-    AVFilterContext* filter_out = NULL;
-    ret = avfilter_graph_create_filter(
-        &filter_out,
+    AVFilterContext* filter_out = avfilter_graph_alloc_filter(
+        player->audio_graph,
         avfilter_get_by_name("abuffersink"),
-        "ffplay_abuffersink",
-        NULL,
-        NULL,
-        player->audio_graph
+        "ffplay_abuffersink"
     );
-    if (ret < 0 ||
-        (ret = av_opt_set_int_list(filter_out, "sample_fmts", sample_fmts,  AV_SAMPLE_FMT_NONE, AV_OPT_SEARCH_CHILDREN)) < 0 ||
-        (ret = av_opt_set_int(filter_out, "all_channel_counts", 1, AV_OPT_SEARCH_CHILDREN)) < 0) {
+    if (!filter_out) {
+        ret = AVERROR(ENOMEM);
+        goto end;
+    }
+    if ((ret = av_opt_set_array(filter_out, "sample_formats",
+                                AV_OPT_SEARCH_CHILDREN, 0, 1, AV_OPT_TYPE_SAMPLE_FMT,
+                                sample_fmts)) < 0) {
         goto end;
     }
     int sample_rates[2] = { 0, -1 };
     if (force_output_format) {
-        av_bprint_clear(&bp);
-        av_channel_layout_describe_bprint(&player->audio_target.ch_layout, &bp);
         sample_rates[0] = player->audio_target.freq;
-        if ((ret = av_opt_set_int(filter_out, "all_channel_counts", 0, AV_OPT_SEARCH_CHILDREN)) < 0 ||
-            (ret = av_opt_set(filter_out, "ch_layouts", bp.str, AV_OPT_SEARCH_CHILDREN)) < 0 ||
-            (ret = av_opt_set_int_list(filter_out, "sample_rates", sample_rates, -1, AV_OPT_SEARCH_CHILDREN)) < 0) {
+        if ((ret = av_opt_set_array(filter_out, "channel_layouts", AV_OPT_SEARCH_CHILDREN, 0, 1, AV_OPT_TYPE_CHLAYOUT,
+                                    &player->audio_target.ch_layout)) < 0 ||
+            (ret = av_opt_set_array(filter_out, "samplerates", AV_OPT_SEARCH_CHILDREN, 0, 1, AV_OPT_TYPE_INT,
+                                    sample_rates)) < 0) {
             goto end;
         }
+    }
+    ret = avfilter_init_dict(filter_out, NULL);
+    if (ret < 0) {
+        goto end;
     }
     ret = configure_filtergraph(player->audio_graph, params->filters, filter_src, filter_out);
 end:
@@ -1217,8 +1228,8 @@ static int read_thread(void *arg) {
     }
     if (player->opts.seek_by_bytes) {
         player->opts.seek_by_bytes =
-            !(format_context->iformat->flags & AVFMT_NO_BYTE_SEEK) &&
-                !!(format_context->iformat->flags & AVFMT_TS_DISCONT) &&
+            (format_context->iformat->flags & AVFMT_NO_BYTE_SEEK) == 0 &&
+            (format_context->iformat->flags & AVFMT_TS_DISCONT) != 0 &&
                     strcmp("ogg", format_context->iformat->name) != 0;
     }
     player->max_frame_duration = (format_context->iformat->flags & AVFMT_TS_DISCONT) ? 10.0 : 3600.0;
